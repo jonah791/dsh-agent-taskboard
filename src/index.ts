@@ -200,6 +200,28 @@ function saveBoard(path: string, board: Board): void {
 }
 
 /**
+ * 把「同状态 blocked 更新」写进 task：只写**显式传入**的三件套字段，并刷新 `updatedAt`。
+ *
+ * 为什么抽成函数（2026-12-08）：这段逻辑原本内联在 execute 的 `next === task.status` 分支里，
+ * 而该分支只在**传了 `status`** 时可达 ⇒ 不传 status 的调用把三件套整块跳过、却仍返回
+ * 「任务已更新」，与真写成功无法从返回值区分（t-4ffcbc0f 的未覆盖面）。
+ * 两条入口（传 status 的同状态 / 不传 status 但任务已 blocked）必须走同一段实现，
+ * 否则修了一条、另一条原样复发——那正是这次事故的形状。
+ */
+function applySameStateBlockPatch(
+  task: Task,
+  args: { blockedReason?: string; nextAction?: string; reviewAt?: string },
+): void {
+  const { patch, changed } = sameStateBlockPatch(args)
+  if (!changed) return
+  if (patch.blockedReason !== undefined) task.blockedReason = patch.blockedReason
+  if (patch.nextAction !== undefined) task.nextAction = patch.nextAction
+  if (patch.reviewAt !== undefined) task.reviewAt = new Date(parseWhen(patch.reviewAt, Date.now())).toISOString()
+  // 内容确实变了 ⇒ 刷新 updatedAt（此路径不经 changeStatus，不会重复刷新）
+  task.updatedAt = new Date().toISOString()
+}
+
+/**
  * 从工具执行上下文取调用者会话 id（`exec.agent` 是**权威来源**；缺失/形状异常一律降级为 undefined，不抛）。
  * 语义：§5.18 触发者绑定——「谁设的提醒，就提醒谁」，不用「当前活跃会话」这类代理量。
  */
@@ -723,16 +745,7 @@ export function apply(ctx: Context, config: Config): void {
           //（调用方无法从返回值区分全写与半写）。幂等 ≠ 丢参。
           // t-a8e889a6：本分支现有 **execute 层集成测试**兜底（tests/execute-integration.test.mjs），
           // 且该测试用尸体样本验证过会红。
-          if (next === 'blocked') {
-            const { patch, changed } = sameStateBlockPatch(args)
-            if (changed) {
-              if (patch.blockedReason !== undefined) task.blockedReason = patch.blockedReason
-              if (patch.nextAction !== undefined) task.nextAction = patch.nextAction
-              if (patch.reviewAt !== undefined) task.reviewAt = new Date(parseWhen(patch.reviewAt, Date.now())).toISOString()
-              // 内容确实变了 ⇒ 刷新 updatedAt（此路径不经 changeStatus，不会重复刷新）
-              task.updatedAt = new Date().toISOString()
-            }
-          }
+          if (next === 'blocked') applySameStateBlockPatch(task, args)
         } else if (next === 'blocked') {
           const atMs = parseWhen(args.reviewAt ?? '', Date.now())
           assertBlockedFields({ blockedReason: args.blockedReason, nextAction: args.nextAction, reviewAt: args.reviewAt })
@@ -749,6 +762,13 @@ export function apply(ctx: Context, config: Config): void {
             if (next === 'done') completed = { summary }
           }
         }
+      } else if (task.status === 'blocked') {
+        // ★ 2026-12-08：**不传 status、但传了三件套**。任务是 blocked、调用方又给了承诺字段，
+        // 意图显然是「更新承诺」而不是「什么都不做」。原实现把三件套的写入整块挂在
+        // `args.status !== undefined` 下 ⇒ 这条路径静默丢弃、却仍返回「任务已更新」，与真写成功
+        // 无法从返回值区分（t-4ffcbc0f 的修复只覆盖了传 status 的同状态分支，此处原样复发）。
+        // 缺省语义定为「同状态更新」：只写显式传入的字段，不改 status。
+        applySameStateBlockPatch(task, args)
       }
       if (contentChanged && args.status === undefined) task.updatedAt = new Date().toISOString()
 

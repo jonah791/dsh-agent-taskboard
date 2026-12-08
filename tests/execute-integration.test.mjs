@@ -111,3 +111,53 @@ test('集成：非法流转必须抛错且**不落盘**（白名单在 execute �
     assert.equal(b.taskFrom(id).status, 'pending', '抛错后盘上状态不得被改动')
   } finally { b.cleanup() }
 })
+
+/**
+ * 2026-12-08 实测（爱丽丝自圈踩到）：**不传 `status`、只传三件套** ⇒ 字段被静默丢弃，
+ * 工具却返回「任务已更新：X → blocked」，与真的写成功**无法从返回值区分**。
+ *
+ * 根因：execute 里三件套的写入整块挂在 `if (args.status !== undefined)` 下
+ *（`src/index.ts` 的状态流转块）。t-4ffcbc0f 的修复（`sameStateBlockPatch`）只覆盖了
+ * 「传了 status 且与当前同态」这条路径，**不传 status 的路径原样复发**——
+ * 而 `statemachine.ts` 的注释读起来像已经解决。
+ *
+ * 语义选择：任务是 blocked、调用方给了三件套却不提 status，**意图显然是更新承诺**，
+ * 不是「什么都不做」。故修法为「status 缺省 + 任务已 blocked ⇒ 视同同状态更新」，
+ * 而不是继续静默丢弃。对照组：什么都没传时仍必须完全沉默。
+ */
+test('集成 2026-12-08：不传 status 只传三件套 ⇒ 必须落盘（t-4ffcbc0f 的未覆盖面）', async () => {
+  const b = bootBoard()
+  try {
+    const { id } = await b.call('taskboard_post', { title: '无 status 夹具' })
+    await b.call('taskboard_claim', { taskId: id })
+    await b.call('taskboard_block', { taskId: id, reason: 'R1', nextAction: 'N1', reviewAt: '+2h' })
+    const before = b.taskFrom(id)
+
+    // ★ 被测路径：**故意不传 status**，只推迟 reviewAt 并换 nextAction（真实用法）
+    await b.call('taskboard_update', { taskId: id, nextAction: 'N2', reviewAt: '+7d' })
+
+    const after = b.taskFrom(id)
+    assert.equal(after.nextAction, 'N2', '不传 status 时 nextAction 也必须落盘')
+    assert.notEqual(after.reviewAt, before.reviewAt, '不传 status 时 reviewAt 也必须前进')
+    assert.equal(after.status, 'blocked', '状态不得被改动（缺省语义是「同状态更新」，不是流转）')
+  } finally { b.cleanup() }
+})
+
+test('集成 2026-12-08 对照组：已 blocked 但**什么都没传** ⇒ 三件套保持不变', async () => {
+  const b = bootBoard()
+  try {
+    const { id } = await b.call('taskboard_post', { title: '无参对照夹具' })
+    await b.call('taskboard_claim', { taskId: id })
+    await b.call('taskboard_block', { taskId: id, reason: 'R', nextAction: 'N', reviewAt: '+2h' })
+    const before = b.taskFrom(id)
+
+    await b.call('taskboard_update', { taskId: id })
+
+    const after = b.taskFrom(id)
+    assert.deepEqual(
+      { r: after.blockedReason, n: after.nextAction, v: after.reviewAt, s: after.status },
+      { r: before.blockedReason, n: before.nextAction, v: before.reviewAt, s: before.status },
+      '什么都不传时不得假装更新（修复不得变成「无条件覆盖」）',
+    )
+  } finally { b.cleanup() }
+})
