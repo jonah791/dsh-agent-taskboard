@@ -848,6 +848,14 @@ export function apply(ctx: Context, config: Config): void {
   // 重注入判据与 task-journal 对齐：**内容变了才重注**，不按时间——「按小时重注入」
   // 2026-11-12 被主人否过（拿现实时间当自身状态的标尺）。
   const seenLines = new Set<string>()
+  // 成功压缩（compaction/summary）说明上下文已被替换：本会话已注入过的看板行必须失效，
+  // 下一 pre-step 才会重注一次。失败的 compaction/end{error} 不清——上下文没换，
+  // 重注同一行只会占位（与 project-state / task-journal 的判据一致）。
+  ctx.on('session/event', (session: { id?: string }, event: { type?: string }) => {
+    if (event?.type !== 'compaction/summary') return
+    const prefix = `${String(session?.id ?? '')}|`
+    for (const key of seenLines) if (key.startsWith(prefix)) seenLines.delete(key)
+  })
   ctx.on('agent/pre-step', (async (payload: any, next: any) => {
     const decision = await next()
     if (decision.kind !== 'enter') return decision
