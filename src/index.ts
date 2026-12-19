@@ -847,20 +847,47 @@ export function apply(ctx: Context, config: Config): void {
   //
   // 重注入判据与 task-journal 对齐：**内容变了才重注**，不按时间——「按小时重注入」
   // 2026-11-12 被主人否过（拿现实时间当自身状态的标尺）。
-  const seenLines = new Set<string>()
-  // 成功压缩（compaction/summary）说明上下文已被替换：本会话已注入过的看板行必须失效，
-  // 下一 pre-step 才会重注一次。失败的 compaction/end{error} 不清——上下文没换，
-  // 重注同一行只会占位（与 project-state / task-journal 的判据一致）。
+  const seenLines = new Map<string, string>()
+  const needsVisibilityCheck = new Set<string>()
+  // 成功压缩（compaction/summary）后，在下一 pre-step 核对本插件的旧注入是否仍在模型可见表层：
+  // 真的被替换掉才清键并重注；压力压缩保留尾部、旧注入仍可见时保留去重键，不重复注入。
+  // 读不到会话表层时退化为清键重注（宁可多一条也不漏）；失败压缩与别会话不触发。
   ctx.on('session/event', (session: { id?: string }, event: { type?: string }) => {
     if (event?.type !== 'compaction/summary') return
-    const prefix = `${String(session?.id ?? '')}|`
-    for (const key of seenLines) if (key.startsWith(prefix)) seenLines.delete(key)
+    const sid = String(session?.id ?? '')
+    if (sid !== '') needsVisibilityCheck.add(sid)
   })
+  /** 当前模型可见消息的 id；null=读不到，按旧行为清键重注（宁可多一条也不漏）。 */
+  const visibleMessageIds = (session: unknown): Set<string> | null => {
+    try {
+      const read = (session as { deriveMessages?: () => readonly unknown[] } | undefined)?.deriveMessages
+      if (typeof read !== 'function') return null
+      const messages = read.call(session)
+      if (!Array.isArray(messages)) return null
+      const ids = new Set<string>()
+      for (const message of messages) {
+        if (message !== null && typeof message === 'object' && 'id' in message && typeof message.id === 'string') {
+          ids.add(message.id)
+        }
+      }
+      return ids
+    } catch {
+      return null
+    }
+  }
   ctx.on('agent/pre-step', (async (payload: any, next: any) => {
     const decision = await next()
     if (decision.kind !== 'enter') return decision
     const sessionId = String(payload.agent?.session?.id ?? '')
     if (sessionId === '') return decision
+    if (needsVisibilityCheck.delete(sessionId)) {
+      const prefix = `${sessionId}|`
+      const visible = visibleMessageIds(payload.agent?.session)
+      for (const [key, messageId] of seenLines) {
+        if (!key.startsWith(prefix)) continue
+        if (visible === null || !visible.has(messageId)) seenLines.delete(key)
+      }
+    }
     let line = ''
     try {
       line = renderBoardLine(loadBoard(boardPath).tasks, Date.now(), config.staleDays)
@@ -871,14 +898,15 @@ export function apply(ctx: Context, config: Config): void {
     if (line === '') return decision
     const key = `${sessionId}|${line}`
     if (seenLines.has(key)) return decision
+    const message = createUserMessage({
+      content: [{ type: 'text', text: line }],
+      source: { kind: 'dsh-agent-taskboard' },
+    })
     if (seenLines.size >= 500) seenLines.clear()
-    seenLines.add(key)
+    seenLines.set(key, message.id)
     return {
       ...decision,
-      messages: [...decision.messages, createUserMessage({
-        content: [{ type: 'text', text: line }],
-        source: { kind: 'dsh-agent-taskboard' },
-      })],
+      messages: [...decision.messages, message],
     }
   }) as any, { prepend: true })
 }

@@ -12,6 +12,7 @@ function boot() {
   const boardFile = join(dir, 'tasks.json')
   const tools = new Map()
   const handlers = new Map()
+  const visibleMessages = new Map()
   const ctx = {
     plugin: () => {},
     agents: { get: () => undefined, list: () => [] },
@@ -30,7 +31,16 @@ function boot() {
   const preStep = handlers.get('agent/pre-step')[0]
   const signal = { throwIfAborted() {} }
   const next = async () => ({ kind: 'enter', messages: [] })
-  const run = (sessionId) => preStep({ agent: { session: { id: sessionId } }, step: 1, signal }, next)
+  const run = async (sessionId) => {
+    const visible = visibleMessages.get(sessionId) ?? []
+    const decision = await preStep({
+      agent: { session: { id: sessionId, deriveMessages: () => visible } },
+      step: 1,
+      signal,
+    }, next)
+    if (decision.kind === 'enter') visibleMessages.set(sessionId, [...visible, ...decision.messages])
+    return decision
+  }
   const count = (decision) => decision.messages.filter((m) => m.source?.kind === 'dsh-agent-taskboard').length
   return {
     dir,
@@ -38,6 +48,7 @@ function boot() {
     emit,
     run,
     count,
+    dropVisible: (sessionId) => { visibleMessages.delete(sessionId) },
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   }
 }
@@ -56,9 +67,28 @@ test('任务板重注：成功压缩后下一 pre-step 恰好重注一次；失�
     await b.emit('session/event', { id: 'S2' }, { type: 'compaction/summary', data: {} })
     assert.equal(b.count(await b.run('S1')), 0, '别的会话压缩不得清本会话的去重键')
 
+    b.dropVisible('S1') // 模拟这次成功压缩真的把旧注入替换出可见表层
     await b.emit('session/event', { id: 'S1' }, { type: 'compaction/summary', data: {} })
     assert.equal(b.count(await b.run('S1')), 1, '成功压缩后下一 pre-step 重注一次')
     assert.equal(b.count(await b.run('S1')), 0, '重注后再次去重')
+  } finally {
+    b.cleanup()
+  }
+})
+
+test('任务板重注：压力压缩保留尾部且旧注入仍可见时不得重复重注', async () => {
+  const b = boot()
+  try {
+    const posted = await b.tools.get('taskboard_post').execute({ title: '保留尾部夹具', type: 'short', priority: 'normal' })
+    assert.match(posted.id, /^t-[0-9a-f]{8}$/)
+    assert.equal(b.count(await b.run('S1')), 1, '首步注入一次看板行')
+    await b.emit('session/event', { id: 'S1' }, { type: 'compaction/summary', data: {} })
+    assert.equal(b.count(await b.run('S1')), 0, '旧注入仍在可见尾部，重注会造成重复一条')
+
+    b.dropVisible('S1')
+    await b.emit('session/event', { id: 'S1' }, { type: 'compaction/summary', data: {} })
+    assert.equal(b.count(await b.run('S1')), 1, '旧注入已被替换出表层后必须重注')
+    assert.equal(b.count(await b.run('S1')), 0, '重注后恢复去重')
   } finally {
     b.cleanup()
   }

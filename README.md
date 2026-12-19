@@ -11,10 +11,10 @@
 # dsh-agent-taskboard
 
 <p align="center">
-  <a href="https://github.com/jonah791/dsh-agent-taskboard"><img src="https://img.shields.io/badge/version-0.2.2-blue" alt="version"></a>
+  <a href="https://github.com/jonah791/dsh-agent-taskboard"><img src="https://img.shields.io/badge/version-0.2.3-blue" alt="version"></a>
   <img src="https://img.shields.io/badge/License-MIT-green" alt="license">
   <img src="https://img.shields.io/badge/TypeScript-3178C6" alt="TypeScript">
-  <img src="https://img.shields.io/badge/tests-76%20passed-brightgreen" alt="tests">
+  <img src="https://img.shields.io/badge/tests-77%20passed-brightgreen" alt="tests">
 </p>
 
 **一句话**：一块**异步任务板**——主人或任何 agent 把任务写上去（不打断当前会话），宿主 agent 在自己空闲时自主领取、完成、写摘要；每条任务还能**带时间提醒**（到点送达信号，仍不代做）。
@@ -23,7 +23,7 @@
 
 **时间提醒（v0.2.0 新增）**：任务可带 `remindAt`（一次性）+ `repeatMinutes`（周期）。到点由插件**投递一条提醒**给设定者会话——**只送信号，不替你领取/执行/完成**（根边界不因新增调度而松动）。触发面是**双路**：启动即扫（补进程离线时错过的窗口）+ 周期扫；错过 N 轮**只补一次**（不堆积）；每次触发都落 `taskboard-trace.jsonl`（§4.4 / I7–I10）。
 
-**压缩后重注（v0.2.2 新增）**：任务板每步注入的审计行按「本会话 + 内容」去重。成功压缩（`compaction/summary`）会替换上下文 ⇒ 清掉该会话的去重键，下一 `agent/pre-step` 把当前看板行重注一次；失败的 `compaction/end{error}` 不清，别的会话也不受影响。
+**压缩后重注与尾部保留（v0.2.3 修订；v0.2.2 新增）**：任务板每步注入的审计行按「本会话 + 内容」去重。成功压缩（`compaction/summary`）后，下一 `agent/pre-step` 核对本插件的旧注入是否仍在模型可见表层：真的被替换掉才清键并重注一次；压力压缩保留尾部、旧注入仍可见时保留去重键，不重复注入。读不到会话表层时退化为重注一次（宁可多一条也不漏）；失败的 `compaction/end{error}` 与别的会话不清。
 
 ## 能力（8 个工具）
 
