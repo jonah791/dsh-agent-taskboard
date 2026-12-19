@@ -855,7 +855,18 @@ export function apply(ctx: Context, config: Config): void {
   ctx.on('session/event', (session: { id?: string }, event: { type?: string }) => {
     if (event?.type !== 'compaction/summary') return
     const sid = String(session?.id ?? '')
-    if (sid !== '') needsVisibilityCheck.add(sid)
+    if (sid === '') return
+    const prefix = `${sid}|`
+    let injected = false
+    for (const key of seenLines.keys()) {
+      if (key.startsWith(prefix)) { injected = true; break }
+    }
+    if (!injected) return
+    if (needsVisibilityCheck.size >= 500) {
+      needsVisibilityCheck.clear()
+      seenLines.clear()
+    }
+    needsVisibilityCheck.add(sid)
   })
   /** 当前模型可见消息的 id；null=读不到，按旧行为清键重注（宁可多一条也不漏）。 */
   const visibleMessageIds = (session: unknown): Set<string> | null => {
